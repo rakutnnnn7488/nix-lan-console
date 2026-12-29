@@ -405,6 +405,14 @@ namespace NixLanConsole
             versionActions.Controls.Add(saveVersion); versionActions.Controls.Add(check); versionActions.Controls.Add(InstallButton); versionLayout.Controls.Add(versionActions);
             UpdateProgress = new ProgressBar { Width = 600, Height = 24, Style = ProgressBarStyle.Continuous }; versionLayout.Controls.Add(UpdateProgress);
             UpdateMessage = new Label { Text = "", Width = 620, Height = 80 }; versionLayout.Controls.Add(UpdateMessage);
+            if (NixPaths.LocalMode)
+            {
+                versionLayout.Controls[0].Text = "本地版本：" + State.version;
+                AutoUpdate.Text = "自动更新";
+                HostAutoUpdate.Visible = false;
+                versionLayout.Controls[3].Visible = false;
+                HostAddress.Visible = false;
+            }
             versionTab.Controls.Add(versionLayout);
 
             var foliaTab = new TabPage("Folia");
@@ -424,6 +432,11 @@ namespace NixLanConsole
                 Text = "原版歌词动效通过现有主副机连接传到副机，在游戏风格卡片内显示。暂停时保留画面；主机退出 Folia 后自动关闭卡片。",
                 Width = 690, Height = 48, AutoSize = false
             });
+            if (NixPaths.LocalMode)
+            {
+                foliaLayout.Controls.Clear();
+                foliaLayout.Controls.Add(new Label { Text = "在本机 Folia 设置中开启 OBS 浏览器源，播放音乐时自动显示歌词。", Width = 680, Height = 80 });
+            }
             foliaTab.Controls.Add(foliaLayout);
 
             var diagnosisTab = new TabPage("连接诊断");
@@ -434,7 +447,7 @@ namespace NixLanConsole
             copyDiagnosis.Click += delegate { try { Clipboard.SetText(DiagnosisText.Text); MessageBox.Show(this, "诊断信息已复制，可直接发给我排查。", "连接诊断"); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "复制失败"); } };
             diagnosisLayout.Controls.Add(copyDiagnosis); diagnosisTab.Controls.Add(diagnosisLayout);
 
-            tabs.TabPages.Add(gamesTab); tabs.TabPages.Add(characterTab); tabs.TabPages.Add(versionTab); tabs.TabPages.Add(foliaTab); tabs.TabPages.Add(diagnosisTab); Controls.Add(tabs);
+            tabs.TabPages.Add(gamesTab); tabs.TabPages.Add(characterTab); tabs.TabPages.Add(versionTab); tabs.TabPages.Add(foliaTab); if (!NixPaths.LocalMode) tabs.TabPages.Add(diagnosisTab); Controls.Add(tabs);
             RefreshTimer = new System.Windows.Forms.Timer { Interval = 500 }; RefreshTimer.Tick += delegate { RefreshProgress(); if (tabs.SelectedTab == diagnosisTab) RefreshDiagnostics(); }; RefreshTimer.Start();
             FormClosed += delegate { RefreshTimer.Stop(); RefreshTimer.Dispose(); };
             RefreshProgress();
@@ -445,7 +458,7 @@ namespace NixLanConsole
             var state = DisplayServer.Snapshot();
             Func<long, string> stamp = value => value <= 0 ? "—" : DateTimeOffset.FromUnixTimeMilliseconds(value).LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss");
             DiagnosisText.Text = "连接状态：" + (state.online ? "主机在线" : "主机离线") + "\r\n" +
-                "主机地址：" + (state.hostAddress ?? "—") + ":46702\r\n" +
+                "主机地址：" + (state.hostAddress ?? "—") + ":" + NixPaths.Port + "\r\n" +
                 "解析地址：" + (String.IsNullOrWhiteSpace(state.resolvedAddress) ? "—" : state.resolvedAddress) + "\r\n" +
                 "往返耗时：" + (state.connectionRttMs < 0 ? "—" : state.connectionRttMs + " ms") + "\r\n" +
                 "最近状态包：" + (state.packetAgeMs < 0 ? "—" : state.packetAgeMs + " ms 前") + "\r\n" +
@@ -653,5 +666,4 @@ namespace NixLanConsole
         }
     }
 }
-
 

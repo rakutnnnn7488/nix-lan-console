@@ -124,10 +124,17 @@ namespace NixLanConsole
 
         public NativeConsoleWindow()
         {
-            Text = "副机控制台";
+            Text = NixPaths.LocalMode ? "本地控制台" : "副机控制台";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             Bounds = Screen.PrimaryScreen.Bounds;
+            if (NixPaths.LocalMode)
+            {
+                FormBorderStyle = FormBorderStyle.Sizable;
+                var area = Screen.PrimaryScreen.WorkingArea;
+                Bounds = new Rectangle(area.X + area.Width / 20, area.Y + area.Height / 20, area.Width * 9 / 10, area.Height * 9 / 10);
+                MinimumSize = new Size(Math.Min(960, area.Width), Math.Min(600, area.Height));
+            }
             BackColor = Color.FromArgb(244, 224, 248);
             Font = new Font("Microsoft YaHei UI", 10F);
             DoubleBuffered = true;
@@ -327,6 +334,9 @@ namespace NixLanConsole
             VisibleChanged += delegate { UpdateUiTimers(); };
             Shown += delegate { UpdateUiTimers(); };
             Resize += delegate { UpdateUiTimers(); };
+            FormClosing += delegate(object sender, FormClosingEventArgs e) {
+                if (NixPaths.LocalMode && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+            };
             FormClosed += delegate
             {
                 RefreshTimer.Stop(); AnimationTimer.Stop();
@@ -405,7 +415,7 @@ namespace NixLanConsole
             }
             try
             {
-                string url = "http://" + state.hostAddress + ":46702/display?key=" + Uri.EscapeDataString(state.foliaKey);
+                string url = "http://" + state.hostAddress + ":" + NixPaths.Port + "/display?key=" + Uri.EscapeDataString(state.foliaKey);
                 FocusCard(FoliaCard);
                 FoliaHost.Launch(url);
             }
@@ -736,7 +746,7 @@ namespace NixLanConsole
         private void RefreshData()
         {
             DashboardState state = DisplayServer.Snapshot();
-            HostState.Text = state.online ? "主机在线  /  " + state.host : "主机离线";
+            HostState.Text = state.online ? (NixPaths.LocalMode ? "本机  /  " : "主机在线  /  ") + state.host : "主机离线";
             MetricValues[0].Text = state.online && state.cpu >= 0 ? Math.Round(state.cpu) + "%" : "—";
             MetricValues[1].Text = state.online && state.memoryTotal > 0 ? Math.Round(state.memoryUsed / state.memoryTotal * 100) + "%" : "—";
             MetricValues[2].Text = state.online && state.gpu >= 0 ? Math.Round(state.gpu) + "%" : "—";
@@ -816,7 +826,7 @@ namespace NixLanConsole
             FoliaCoverIdentity = identity;
             if (FoliaCover.Image != FoliaDefaultCover) { Image previous = FoliaCover.Image; FoliaCover.Image = FoliaDefaultCover; if (previous != null) previous.Dispose(); }
             if (!state.online || !state.foliaCover || String.IsNullOrWhiteSpace(state.foliaKey)) return;
-            string url = "http://" + state.hostAddress + ":46702/media-cover?key=" + Uri.EscapeDataString(state.foliaKey);
+            string url = "http://" + state.hostAddress + ":" + NixPaths.Port + "/media-cover?key=" + Uri.EscapeDataString(state.foliaKey);
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 try

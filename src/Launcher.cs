@@ -58,6 +58,7 @@ namespace NixLanConsoleLauncher
                 }
                 passThrough.Add(args[index]);
             }
+            if (passThrough.Count == 0 && File.Exists(Path.Combine(root, "local.mode"))) passThrough.Add("--display");
             string role = passThrough.Count > 0 ? passThrough[0] : "";
             if (waitPid > 0 && !WaitForPid(waitPid, 6000))
             {
@@ -174,7 +175,7 @@ namespace NixLanConsoleLauncher
 
         private static bool StartAndVerify(string root, string appPath, string version, string role, List<string> args)
         {
-            bool needsReady = role == "--sensor" || role == "--display";
+            bool needsReady = role == "--sensor" || role == "--display" || role == "--local";
             try { if (File.Exists(ReadyFile)) File.Delete(ReadyFile); } catch { }
             string commandLine = String.Join(" ", args.ToArray());
             Log("launcher: start " + version + " " + commandLine + " at " + appPath);

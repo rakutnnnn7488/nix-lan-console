@@ -30,6 +30,7 @@ namespace NixLanConsole
                 Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e) { StartupDiagnostics.Write("UI crash: " + e.Exception); Environment.Exit(1); };
                 AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e) { StartupDiagnostics.Write("Unhandled crash: " + e.ExceptionObject); };
                 StartupDiagnostics.Write("launch version=" + BuildInfo.Version + " role=" + (args.Length == 0 ? "picker" : args[0]) + " pid=" + Process.GetCurrentProcess().Id);
+                if (NixPaths.LocalMode) args = new[] { "--display" };
                 if (args.Length > 0 && args[0] == "--sensor")
                 {
                     bool created;
@@ -61,6 +62,8 @@ namespace NixLanConsole
 
     internal static class NixPaths
     {
+        internal static readonly bool LocalMode = Environment.GetCommandLineArgs().Skip(1).Contains("--local") || File.Exists(Path.Combine(BuildInfo.InstallDir, "local.mode"));
+        internal static int Port { get { return LocalMode ? 46703 : 46702; } }
         internal static string DataDir
         {
             get
@@ -111,6 +114,10 @@ namespace NixLanConsole
             display.Click += delegate { Configure("--display", "NixLanConsoleDisplay"); };
             var gameInfo = new Label { Text = "游戏时长会自动识别 Steam、Epic 和常见游戏进程，无需填写 exe。", Location = new Point(34, 214), Size = new Size(500, 35), Font = new Font("Microsoft YaHei", 10), ForeColor = Color.FromArgb(64, 49, 142) };
             var updateLabel = new Label { Text = "副机自动更新：在副机打开此对话并下载新版，程序会自动安装。", Location = new Point(34, 264), Size = new Size(490, 25), Font = new Font("Microsoft YaHei", 9), ForeColor = Color.FromArgb(64, 49, 142) };
+            var local = new Button { Text = "本机直接打开控制台", Location = new Point(34, 247), Size = new Size(490, 40) };
+            local.Click += delegate { Process.Start(BuildInfo.LauncherPath, "--local"); Close(); };
+            updateLabel.Visible = false;
+            Controls.Add(local);
             Controls.Add(title); Controls.Add(info); Controls.Add(host); Controls.Add(display); Controls.Add(gameInfo); Controls.Add(updateLabel);
         }
         private void AddGame()
@@ -226,7 +233,7 @@ namespace NixLanConsole
 
     internal static class HostSensor
     {
-        private const int TcpPort = 46702;
+        private static int TcpPort { get { return NixPaths.Port; } }
         private static readonly string DataDir = NixPaths.DataDir;
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
         private static readonly string BootId = Guid.NewGuid().ToString("N");
@@ -284,9 +291,9 @@ namespace NixLanConsole
             {
                 try { TcpListener listener = ActiveListener; if (listener != null) listener.Stop(); } catch { }
             };
-            StartTray();
+            if (!NixPaths.LocalMode) StartTray();
             FoliaLanRelay.Start();
-            UpdateTimer = new System.Threading.Timer(DisplayServer.CheckForUpdate, "--sensor", TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(5));
+            if (!NixPaths.LocalMode) UpdateTimer = new System.Threading.Timer(DisplayServer.CheckForUpdate, "--sensor", TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(5));
             try { CpuCounter = new PerformanceCounter("Processor", "% Processor Time", "_Total"); CpuCounter.NextValue(); } catch { }
             lock (MetricGate)
                 LatestPacket = new MetricPacket { host = Environment.MachineName, bootId = BootId, version = BuildInfo.Version,
@@ -331,14 +338,14 @@ namespace NixLanConsole
                 TcpListener listener = null;
                 try
                 {
-                    listener = new TcpListener(IPAddress.Any, TcpPort);
+                    listener = new TcpListener(NixPaths.LocalMode ? IPAddress.Loopback : IPAddress.Any, TcpPort);
                     // Allow binding while the previous app's listening socket is in TIME_WAIT
                     // (or inherited by the short-lived launcher during an update).
                     listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                     listener.Start();
                     ActiveListener = listener;
                     StartupDiagnostics.Write("TCP listener ready port=" + TcpPort);
-                    StartupDiagnostics.Ready("--sensor");
+                    if (!NixPaths.LocalMode) StartupDiagnostics.Ready("--sensor");
                     while (true)
                     {
                         TcpClient client = listener.AcceptTcpClient();
@@ -801,7 +808,7 @@ namespace NixLanConsole
 
     internal static class BuildInfo
     {
-        public const string Version = "1.8.11.0";
+        public const string Version = "1.9.0.0";
         // The app lives in <install>\versions\<version>\ControlConsole.exe.
         // Assets, update-source.txt and the launcher are shared at <install>.
         internal static string InstallDir
@@ -824,7 +831,7 @@ namespace NixLanConsole
 
     internal static class DisplayServer
     {
-        private const int TcpPort = 46702;
+        private static int TcpPort { get { return NixPaths.Port; } }
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
         private static readonly object Gate = new object();
         private static readonly List<GameSession> Sessions = new List<GameSession>();
@@ -884,8 +891,14 @@ namespace NixLanConsole
             Directory.CreateDirectory(DataDir); LoadSettings(); LoadReviewItems(); LoadSessions();
             UpdateTimer = new System.Threading.Timer(CheckForUpdate, null, TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(5));
             Tray = new TrayContext();
+            if (NixPaths.LocalMode)
+            {
+                var sensor = new Thread(HostSensor.Run) { IsBackground = true };
+                sensor.Start();
+                Tray.OpenDashboard();
+            }
             var tcpThread = new Thread(ReadTcp) { IsBackground = true }; tcpThread.Start();
-            StartupDiagnostics.Ready("--display");
+            StartupDiagnostics.Ready(Environment.GetCommandLineArgs().Contains("--local") ? "--local" : "--display");
             Application.Run(Tray);
         }
         internal static void CheckForUpdate(object ignored)
@@ -921,7 +934,7 @@ namespace NixLanConsole
                 }
                 if (sourceZip == null)
                 {
-                    if (!hostMode && !AssetBundleSync.HasCurrentAssets(BuildInfo.InstallDir))
+                    if (!hostMode && !NixPaths.LocalMode && !AssetBundleSync.HasCurrentAssets(BuildInfo.InstallDir))
                     {
                         RepairCurrentAssets(current.ToString());
                         return;
@@ -946,7 +959,7 @@ namespace NixLanConsole
                 string assetPending = Path.Combine(BuildInfo.InstallDir, "asset-pending.txt");
                 try
                 {
-                    if (!hostMode && !AssetBundleSync.HasCurrentAssets(BuildInfo.InstallDir, expectedTree))
+                    if (!hostMode && !NixPaths.LocalMode && !AssetBundleSync.HasCurrentAssets(BuildInfo.InstallDir, expectedTree))
                         assetStage = StageMissingAssets(available.ToString(), expectedTree, expectedManifest);
                     attempted = available;
                     previousVersion = InstallVersionPackage(localZip, available.ToString());
@@ -954,7 +967,7 @@ namespace NixLanConsole
                         File.WriteAllText(assetPending, available + "|" + Path.GetFileName(assetStage), Encoding.UTF8);
                     SetUpdateProgress("installing", 99, available.ToString(), "更新已就绪，正在切换到新版本…");
                     try { File.Delete(localZip); } catch { }
-                    RestartThroughLauncher(hostMode ? "--sensor" : "--display");
+                    RestartThroughLauncher(NixPaths.LocalMode ? "--local" : hostMode ? "--sensor" : "--display");
                     Environment.Exit(0);
                 }
                 catch
@@ -1002,7 +1015,7 @@ namespace NixLanConsole
             string address, key, hostVersion;
             lock (Gate)
             {
-                address = Settings.hostAddress;
+                address = NixPaths.LocalMode ? "127.0.0.1" : Settings.hostAddress;
                 key = Last == null ? null : Last.foliaKey;
                 hostVersion = Last == null ? null : Last.version;
             }
@@ -1351,7 +1364,7 @@ namespace NixLanConsole
             while (true)
             {
                 string address;
-                lock (Gate) { address = Settings.hostAddress; LastConnectionAttemptUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
+                lock (Gate) { address = NixPaths.LocalMode ? "127.0.0.1" : Settings.hostAddress; LastConnectionAttemptUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
                 var watch = Stopwatch.StartNew();
                 try
                 {
@@ -1395,7 +1408,7 @@ namespace NixLanConsole
         }
         private static void Update(MetricPacket p)
         {
-            if (!String.IsNullOrWhiteSpace(p.foliaKey) && Interlocked.Exchange(ref LegacyFoliaMigrationStarted, 1) == 0)
+            if (!NixPaths.LocalMode && !String.IsNullOrWhiteSpace(p.foliaKey) && Interlocked.Exchange(ref LegacyFoliaMigrationStarted, 1) == 0)
                 ThreadPool.QueueUserWorkItem(delegate { LegacyFoliaDisplayMigration.Run(); });
             bool openForNewHost = ShouldOpenForHost(Last, p, DateTime.UtcNow - LastSeen);
             Last = p; LastSeen = DateTime.UtcNow;
@@ -1462,7 +1475,7 @@ namespace NixLanConsole
                     ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(TimeSpan.FromMinutes(10)); lock (Gate) { if (ReturnAt != DateTime.MinValue && DateTime.UtcNow >= ReturnAt && ActiveSessions.Count == 0) { Role = "ame"; ReturnAt = DateTime.MinValue; EventId++; } } });
             }
             AnyGame = running;
-            if (openForNewHost) RestoreDashboard();
+            if (openForNewHost && !NixPaths.LocalMode) RestoreDashboard();
         }
         private static bool ShouldOpenForHost(MetricPacket previous, MetricPacket current, TimeSpan gap)
         {
@@ -1653,7 +1666,7 @@ namespace NixLanConsole
                     ActiveSessions.Clear(); AnyGame = false; ReturnAt = DateTime.UtcNow.AddMinutes(10); MarkSessionsDirty(true);
                     ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(TimeSpan.FromMinutes(10)); lock (Gate) { if (!AnyGame && ReturnAt != DateTime.MinValue && DateTime.UtcNow >= ReturnAt) { Role = "ame"; ReturnAt = DateTime.MinValue; EventId++; } } });
                 }
-                return new DashboardState { online = online, host = Last == null ? "等待主机连接" : Last.host, hostAddress = Settings.hostAddress, cpu = !online || Last == null ? -1 : Last.cpu, memoryUsed = !online || Last == null ? 0 : Last.memoryUsed, memoryTotal = !online || Last == null ? 0 : Last.memoryTotal, gpu = !online || Last == null ? -1 : Last.gpu, cpuTemp = !online || Last == null ? -1 : Last.cpuTemp, gpuTemp = !online || Last == null ? -1 : Last.gpuTemp, games = !online ? new string[0] : ActiveSessions.Keys.ToArray(), foliaKey = online && Last != null ? Last.foliaKey : null, foliaConnected = online && Last != null && Last.foliaConnected, foliaPlaying = online && Last != null && Last.foliaPlaying, foliaRunning = online && Last != null && Last.foliaRunning, foliaSong = online && Last != null ? Last.foliaSong : null, foliaArtist = online && Last != null ? Last.foliaArtist : null, foliaCover = online && Last != null && Last.foliaCover, reviewItems = ReviewItems.Values.OrderByDescending(x => x.seen).Take(100).ToArray(), reviewedGameKeys = (Settings.reviewedGameKeys ?? new string[0]).ToArray(), connectionError = LastTcpError, connectionAttemptUtc = LastConnectionAttemptUtc, connectionSuccessUtc = LastConnectionSuccessUtc, connectionRttMs = LastConnectionRttMs, resolvedAddress = LastResolvedAddress, packetAgeMs = LastSeen == DateTime.MinValue ? -1 : (long)(DateTime.UtcNow - LastSeen).TotalMilliseconds, role = Role, roleEvent = EventId, returnInSeconds = ReturnAt == DateTime.MinValue ? 0 : Math.Max(0, (long)(ReturnAt - DateTime.UtcNow).TotalSeconds), sessions = Sessions.Take(1000).Select(s => new GameSession { id = s.id, game = s.game, start = s.start, end = s.end, samples = s.samples }).ToArray(), version = BuildInfo.Version, hostVersion = Last == null ? "—" : Last.version, knownGames = KnownGames.OrderBy(x => x).ToArray(), excludedGames = (Settings.excludedGames ?? new string[0]).ToArray(), autoUpdate = Settings.autoUpdate, hostAutoUpdate = Settings.hostAutoUpdate, idleKangel = Settings.idleKangel };
+                return new DashboardState { online = online, host = Last == null ? "等待主机连接" : Last.host, hostAddress = NixPaths.LocalMode ? "127.0.0.1" : Settings.hostAddress, cpu = !online || Last == null ? -1 : Last.cpu, memoryUsed = !online || Last == null ? 0 : Last.memoryUsed, memoryTotal = !online || Last == null ? 0 : Last.memoryTotal, gpu = !online || Last == null ? -1 : Last.gpu, cpuTemp = !online || Last == null ? -1 : Last.cpuTemp, gpuTemp = !online || Last == null ? -1 : Last.gpuTemp, games = !online ? new string[0] : ActiveSessions.Keys.ToArray(), foliaKey = online && Last != null ? Last.foliaKey : null, foliaConnected = online && Last != null && Last.foliaConnected, foliaPlaying = online && Last != null && Last.foliaPlaying, foliaRunning = online && Last != null && Last.foliaRunning, foliaSong = online && Last != null ? Last.foliaSong : null, foliaArtist = online && Last != null ? Last.foliaArtist : null, foliaCover = online && Last != null && Last.foliaCover, reviewItems = ReviewItems.Values.OrderByDescending(x => x.seen).Take(100).ToArray(), reviewedGameKeys = (Settings.reviewedGameKeys ?? new string[0]).ToArray(), connectionError = LastTcpError, connectionAttemptUtc = LastConnectionAttemptUtc, connectionSuccessUtc = LastConnectionSuccessUtc, connectionRttMs = LastConnectionRttMs, resolvedAddress = LastResolvedAddress, packetAgeMs = LastSeen == DateTime.MinValue ? -1 : (long)(DateTime.UtcNow - LastSeen).TotalMilliseconds, role = Role, roleEvent = EventId, returnInSeconds = ReturnAt == DateTime.MinValue ? 0 : Math.Max(0, (long)(ReturnAt - DateTime.UtcNow).TotalSeconds), sessions = Sessions.Take(1000).Select(s => new GameSession { id = s.id, game = s.game, start = s.start, end = s.end, samples = s.samples }).ToArray(), version = BuildInfo.Version, hostVersion = Last == null ? "—" : Last.version, knownGames = KnownGames.OrderBy(x => x).ToArray(), excludedGames = (Settings.excludedGames ?? new string[0]).ToArray(), autoUpdate = Settings.autoUpdate, hostAutoUpdate = Settings.hostAutoUpdate, idleKangel = Settings.idleKangel };
             }
         }
         private static string SessionFile { get { return Path.Combine(DataDir, "sessions.json"); } }
@@ -1785,7 +1798,7 @@ namespace NixLanConsole
             var menu = new ContextMenuStrip();
             menu.Items.Add("打开控制台", null, delegate { OpenDashboard(); });
             menu.Items.Add("退出程序", null, delegate { DisplayServer.FlushSessions(); Environment.Exit(0); });
-            Icon = new NotifyIcon { Text = "局域网桌面控制台", Icon = SystemIcons.Application, ContextMenuStrip = menu, Visible = true };
+            Icon = new NotifyIcon { Text = NixPaths.LocalMode ? "本地桌面控制台" : "局域网桌面控制台", Icon = SystemIcons.Application, ContextMenuStrip = menu, Visible = true };
             Icon.DoubleClick += delegate { OpenDashboard(); };
         }
         public void OpenDashboard()
@@ -1793,7 +1806,7 @@ namespace NixLanConsole
             if (Dispatcher.InvokeRequired) { try { Dispatcher.BeginInvoke(new MethodInvoker(OpenDashboard)); } catch { } return; }
             if (Dashboard == null || Dashboard.IsDisposed) Dashboard = new NativeConsoleWindow();
             if (!Dashboard.Visible) Dashboard.Show();
-            Dashboard.Bounds = Screen.PrimaryScreen.Bounds;
+            if (!NixPaths.LocalMode) Dashboard.Bounds = Screen.PrimaryScreen.Bounds;
             Dashboard.WindowState = FormWindowState.Normal;
             Dashboard.Activate();
         }
