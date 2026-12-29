@@ -127,14 +127,7 @@ namespace NixLanConsole
             Text = NixPaths.LocalMode ? "本地控制台" : "副机控制台";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            Bounds = Screen.PrimaryScreen.Bounds;
-            if (NixPaths.LocalMode)
-            {
-                FormBorderStyle = FormBorderStyle.Sizable;
-                var area = Screen.PrimaryScreen.WorkingArea;
-                Bounds = new Rectangle(area.X + area.Width / 20, area.Y + area.Height / 20, area.Width * 9 / 10, area.Height * 9 / 10);
-                MinimumSize = new Size(Math.Min(960, area.Width), Math.Min(600, area.Height));
-            }
+            if (NixPaths.LocalMode) ApplyDisplay(); else Bounds = Screen.PrimaryScreen.Bounds;
             BackColor = Color.FromArgb(244, 224, 248);
             Font = new Font("Microsoft YaHei UI", 10F);
             DoubleBuffered = true;
@@ -285,6 +278,30 @@ namespace NixLanConsole
             }
             TaskbarStatus = new Label { Text = "○ 主机离线", Dock = DockStyle.Right, Width = 230, TextAlign = ContentAlignment.MiddleRight, ForeColor = Color.FromArgb(73, 55, 147), Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) };
             Taskbar.Controls.Add(TaskbarStatus);
+            if (NixPaths.LocalMode)
+            {
+                ScreenMin = new Button { Text = "—", AccessibleName = "最小化" };
+                ScreenHide = new Button { Text = "×", AccessibleName = "隐藏到托盘" };
+                foreach (var button in new[] { ScreenMin, ScreenHide })
+                {
+                    button.Dock = DockStyle.Right;
+                    button.Width = 44;
+                    button.BackColor = StartButton.BackColor;
+                    button.ForeColor = StartButton.ForeColor;
+                    button.Visible = FormBorderStyle == FormBorderStyle.None;
+                    Taskbar.Controls.Add(button);
+                    button.SendToBack();
+                }
+                ScreenMin.Click += delegate { WindowState = FormWindowState.Minimized; };
+                ScreenHide.Click += delegate { Hide(); };
+                bool minimized = false;
+                Resize += delegate {
+                    bool restored = minimized && WindowState == FormWindowState.Normal;
+                    minimized = WindowState == FormWindowState.Minimized;
+                    if (restored && FormBorderStyle == FormBorderStyle.None && IsHandleCreated)
+                        BeginInvoke(new MethodInvoker(delegate { if (!IsDisposed && WindowState == FormWindowState.Normal) ApplyDisplay(); }));
+                };
+            }
             center.Controls.Add(Taskbar); Taskbar.BringToFront();
             center.Resize += delegate
             {
@@ -402,7 +419,47 @@ namespace NixLanConsole
             return new Button { Text = text, Width = 32, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(248, 238, 250), ForeColor = Color.FromArgb(65, 51, 142), Font = new Font("Consolas", 12F, FontStyle.Bold), Margin = new Padding(2) };
         }
 
-        private void OpenSettings() { using (var dialog = new NativeSettingsDialog()) dialog.ShowDialog(this); }
+        private static string DisplayFile { get { return Path.Combine(NixPaths.DataDir, "local-screen.txt"); } }
+        internal static string DisplayChoice
+        {
+            get { try { return File.ReadAllText(DisplayFile).Trim(); } catch { return ""; } }
+            set { Directory.CreateDirectory(NixPaths.DataDir); File.WriteAllText(DisplayFile, value); }
+        }
+        private void ApplyDisplay()
+        {
+            string choice = DisplayChoice;
+            var target = Screen.AllScreens.FirstOrDefault(x => x.DeviceName == choice) ?? Screen.PrimaryScreen;
+            if (target == null) return;
+            WindowState = FormWindowState.Normal;
+            MinimumSize = Size.Empty;
+            if (choice.Length == 0)
+            {
+                FormBorderStyle = FormBorderStyle.Sizable;
+                var area = target.WorkingArea;
+                Bounds = new Rectangle(area.X + area.Width / 20, area.Y + area.Height / 20, area.Width * 9 / 10, area.Height * 9 / 10);
+                MinimumSize = new Size(Math.Min(960, area.Width), Math.Min(600, area.Height));
+            }
+            else
+            {
+                FormBorderStyle = FormBorderStyle.None;
+                Bounds = target.Bounds;
+            }
+            if (ScreenMin != null) ScreenMin.Visible = ScreenHide.Visible = choice.Length > 0;
+        }
+        private Button ScreenMin, ScreenHide;
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == 0x007E && NixPaths.LocalMode && IsHandleCreated && !IsDisposed)
+                BeginInvoke(new MethodInvoker(delegate {
+                    if (!IsDisposed && WindowState != FormWindowState.Minimized && DisplayChoice.Length > 0) ApplyDisplay();
+                }));
+        }
+        private void OpenSettings()
+        {
+            using (var dialog = new NativeSettingsDialog())
+                if (dialog.ShowDialog(this) == DialogResult.OK && NixPaths.LocalMode) ApplyDisplay();
+        }
 
         private void OpenFolia() { OpenFolia(true); }
 

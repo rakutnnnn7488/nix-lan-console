@@ -447,6 +447,39 @@ namespace NixLanConsole
             copyDiagnosis.Click += delegate { try { Clipboard.SetText(DiagnosisText.Text); MessageBox.Show(this, "诊断信息已复制，可直接发给我排查。", "连接诊断"); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "复制失败"); } };
             diagnosisLayout.Controls.Add(copyDiagnosis); diagnosisTab.Controls.Add(diagnosisLayout);
 
+            if (NixPaths.LocalMode)
+            {
+                var screenTab = new TabPage("显示器");
+                var layout = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, Padding = new Padding(20), AutoScroll = true, WrapContents = false };
+                var list = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 560 };
+                var ids = new List<string>();
+                Action<string> populate = delegate(string choice) {
+                    ids.Clear(); list.Items.Clear();
+                    ids.Add(""); list.Items.Add("窗口模式");
+                    ids.Add("primary"); list.Items.Add("全屏 · 始终跟随主屏");
+                    foreach (var monitor in Screen.AllScreens)
+                    {
+                        ids.Add(monitor.DeviceName);
+                        list.Items.Add(String.Format("全屏 · {0}   {1} × {2}   {3}", monitor.DeviceName.Substring(4), monitor.Bounds.Width, monitor.Bounds.Height, monitor.Primary ? "主屏" : "扩展屏"));
+                    }
+                    if (!ids.Contains(choice)) { ids.Add(choice); list.Items.Add(choice + " 已断开，暂用主屏"); }
+                    list.SelectedIndex = ids.IndexOf(choice);
+                };
+                populate(NativeConsoleWindow.DisplayChoice);
+                list.DropDown += delegate { if (list.SelectedIndex >= 0) populate(ids[list.SelectedIndex]); };
+                var applyScreen = MakeButton("应用显示设置");
+                applyScreen.Click += delegate {
+                    if (list.SelectedIndex < 0) return;
+                    try { NativeConsoleWindow.DisplayChoice = ids[list.SelectedIndex]; DialogResult = DialogResult.OK; }
+                    catch (Exception ex) { MessageBox.Show(this, ex.Message, "无法保存显示设置"); }
+                };
+                layout.Controls.Add(new Label { Text = "本地控制台显示方式", AutoSize = true });
+                layout.Controls.Add(list);
+                layout.Controls.Add(new Label { Text = "选定的显示器断开时，控制台会暂时回到主屏。重新连接后自动恢复。", AutoSize = true, Margin = new Padding(3, 14, 3, 18) });
+                layout.Controls.Add(applyScreen);
+                screenTab.Controls.Add(layout);
+                tabs.TabPages.Add(screenTab);
+            }
             tabs.TabPages.Add(gamesTab); tabs.TabPages.Add(characterTab); tabs.TabPages.Add(versionTab); tabs.TabPages.Add(foliaTab); if (!NixPaths.LocalMode) tabs.TabPages.Add(diagnosisTab); Controls.Add(tabs);
             RefreshTimer = new System.Windows.Forms.Timer { Interval = 500 }; RefreshTimer.Tick += delegate { RefreshProgress(); if (tabs.SelectedTab == diagnosisTab) RefreshDiagnostics(); }; RefreshTimer.Start();
             FormClosed += delegate { RefreshTimer.Stop(); RefreshTimer.Dispose(); };
