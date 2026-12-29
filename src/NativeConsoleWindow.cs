@@ -386,6 +386,7 @@ namespace NixLanConsole
         private void UpdateUiTimers()
         {
             bool active = Visible && WindowState != FormWindowState.Minimized;
+            if (NixPaths.LocalMode) HostSensor.SetDashboardVisible(active);
             if (!active)
             {
                 RefreshTimer.Stop();

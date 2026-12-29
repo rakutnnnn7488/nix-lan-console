@@ -114,7 +114,14 @@ namespace NixLanConsole
             while (true)
             {
                 SourceProcessRunning = FoliaIsRunning();
-                if (!SourceProcessRunning) ClearMedia();
+                if (!SourceProcessRunning)
+                {
+                    ClearMedia();
+                    ClockConnected = false;
+                    ClockPlaying = false;
+                    Thread.Sleep(3000);
+                    continue;
+                }
                 FoliaConfig config = ReadConfig();
                 if (config == null || !config.OBS_BROWSER_SOURCE_ENABLED || String.IsNullOrWhiteSpace(config.OBS_BROWSER_SOURCE_TOKEN))
                 {
@@ -134,6 +141,7 @@ namespace NixLanConsole
                     using (var stream = response.GetResponseStream())
                     using (var reader = new StreamReader(stream, Encoding.UTF8))
                     {
+                        DateTime nextProcessCheck = DateTime.UtcNow.AddSeconds(3);
                         string eventName = "";
                         string line;
                         while ((line = reader.ReadLine()) != null)
@@ -168,8 +176,11 @@ namespace NixLanConsole
                                 ClockConnected = true;
                             }
                             else if (line.Length == 0) eventName = "";
-                            if ((DateTime.UtcNow.Ticks - Interlocked.Read(ref LastClockTicks)) > TimeSpan.FromSeconds(3).Ticks)
-                                SourceProcessRunning = FoliaIsRunning();
+                            if (DateTime.UtcNow >= nextProcessCheck)
+                            {
+                                nextProcessCheck = DateTime.UtcNow.AddSeconds(3);
+                                if (!Connected) SourceProcessRunning = FoliaIsRunning();
+                            }
                         }
                     }
                 }
@@ -358,5 +369,4 @@ namespace NixLanConsole
         }
     }
 }
-
 

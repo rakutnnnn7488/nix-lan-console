@@ -245,6 +245,17 @@ namespace NixLanConsole
         private static DateTime LastTemperatureRead = DateTime.MinValue;
         private static DateTime LastGameConfigRead = DateTime.MinValue;
         private static DateTime LastGameDiscovery = DateTime.MinValue;
+        internal static volatile bool DashboardVisible;
+        private static readonly AutoResetEvent SensorWake = new AutoResetEvent(false);
+        internal static void SetDashboardVisible(bool visible)
+        {
+            if (DashboardVisible == visible) return;
+            DashboardVisible = visible;
+            if (visible) SensorWake.Set();
+        }
+
+        private static HashSet<string> CandidateNames;
+        private static string[] CachedCatalog;
         private static DateTime LastGameScan = DateTime.MinValue;
         private static string[] CachedGames = new string[0];
         private static GameDetection[] CachedDetections = new GameDetection[0];
@@ -321,6 +332,11 @@ namespace NixLanConsole
         {
             while (true)
             {
+                if (NixPaths.LocalMode && !DashboardVisible && !GameRunning)
+                {
+                    SensorWake.WaitOne(5000);
+                    continue;
+                }
                 double gpu = ReadGpuUsage();
                 if ((DateTime.UtcNow - LastTemperatureRead).TotalSeconds >= 15)
                 {
@@ -328,7 +344,7 @@ namespace NixLanConsole
                     LastTemperatureRead = DateTime.UtcNow;
                 }
                 lock (SlowSensorGate) GpuUsage = gpu;
-                Thread.Sleep(5000);
+                SensorWake.WaitOne(5000);
             }
         }
         private static void TcpServerLoop()
@@ -416,7 +432,8 @@ namespace NixLanConsole
         }
         private static string[] GetGameCatalog()
         {
-            return GameExecutables.Concat(CustomGameExecutables).Where(x => !IsSystemUtility(x.Key, x.Value)).Select(x => x.Value).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
+            if (CachedCatalog != null) return CachedCatalog;
+            return CachedCatalog = GameExecutables.Concat(CustomGameExecutables).Where(x => !IsSystemUtility(x.Key, x.Value)).Select(x => x.Value).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
         }
         private static void StartTray()
         {
@@ -516,10 +533,18 @@ namespace NixLanConsole
             }
             foreach (string name in LocalExcludedGames ?? new string[0]) if (!String.IsNullOrWhiteSpace(name)) excluded.Add(name);
             excluded.Add("Wallpaper Engine");
+            if (CandidateNames == null)
+            {
+                CandidateNames = new HashSet<string>(KnownGameProcesses.Keys, StringComparer.OrdinalIgnoreCase);
+                foreach (string file in GameExecutables.Keys.Concat(CustomGameExecutables.Keys))
+                    CandidateNames.Add(Path.GetFileName(file));
+            }
             foreach (var p in Process.GetProcesses())
             {
                 try
                 {
+                    string name = p.ProcessName;
+                    if (!CandidateNames.Contains(name + ".exe") && !CandidateNames.Contains(name)) continue;
                     string path = null;
                     try { path = Path.GetFullPath(p.MainModule.FileName); } catch { }
                     string title, source;
@@ -534,7 +559,9 @@ namespace NixLanConsole
                 catch { }
                 finally { p.Dispose(); }
             }
+            bool started = !GameRunning && names.Count > 0;
             GameRunning = names.Count > 0;
+            if (started && NixPaths.LocalMode) SensorWake.Set();
             detections = found.Values.ToArray();
             CachedGames = names.ToArray();
             CachedDetections = detections;
@@ -555,6 +582,8 @@ namespace NixLanConsole
         private static void DiscoverGames()
         {
             LastGameDiscovery = DateTime.UtcNow;
+            CandidateNames = null;
+            CachedCatalog = null;
             GameExecutables.Clear();
             var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam", "steamapps", "common"));
@@ -633,6 +662,8 @@ namespace NixLanConsole
                 DateTime write = File.Exists(f) ? File.GetLastWriteTimeUtc(f) : DateTime.MinValue;
                 if (write <= LastGameConfigRead) return;
                 LastGameConfigRead = write;
+                CandidateNames = null;
+                CachedCatalog = null;
                 CustomGameExecutables.Clear();
                 if (!File.Exists(f)) return;
                 foreach (string line in File.ReadAllLines(f))
@@ -808,7 +839,7 @@ namespace NixLanConsole
 
     internal static class BuildInfo
     {
-        public const string Version = "1.9.0.0";
+        public const string Version = "1.9.1.0";
         // The app lives in <install>\versions\<version>\ControlConsole.exe.
         // Assets, update-source.txt and the launcher are shared at <install>.
         internal static string InstallDir
@@ -1402,6 +1433,15 @@ namespace NixLanConsole
                     }
                 }
                 catch (Exception ex) { lock (Gate) LastTcpError = ex.Message; if ((DateTime.UtcNow - lastErrorLog).TotalSeconds >= 30) { StartupDiagnostics.Write("TCP host connection: " + ex.Message); lastErrorLog = DateTime.UtcNow; } }
+                lock (Gate)
+                {
+                    if (!AnyGame && ReturnAt != DateTime.MinValue && DateTime.UtcNow >= ReturnAt)
+                    {
+                        Role = "ame";
+                        ReturnAt = DateTime.MinValue;
+                        EventId++;
+                    }
+                }
                 SaveSessionsIfDue();
                 Thread.Sleep(1000);
             }
@@ -1452,6 +1492,8 @@ namespace NixLanConsole
                 }
             foreach (var session in ActiveSessions.Values)
             {
+                if (session.samples != null && session.samples.Length > 0 &&
+                    p.utc - session.samples[session.samples.Length - 1].utc < 20000) continue;
                 var samples = session.samples == null ? new List<GameMetricSample>() : session.samples.ToList();
                 if (samples.Count == 0 || p.utc - samples[samples.Count - 1].utc >= 20000)
                 {
@@ -1472,7 +1514,7 @@ namespace NixLanConsole
             else if (AnyGame)
             {
                 ReturnAt = DateTime.UtcNow.AddMinutes(10);
-                    ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(TimeSpan.FromMinutes(10)); lock (Gate) { if (ReturnAt != DateTime.MinValue && DateTime.UtcNow >= ReturnAt && ActiveSessions.Count == 0) { Role = "ame"; ReturnAt = DateTime.MinValue; EventId++; } } });
+
             }
             AnyGame = running;
             if (openForNewHost && !NixPaths.LocalMode) RestoreDashboard();
@@ -1664,7 +1706,7 @@ namespace NixLanConsole
                     long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     foreach (var s in ActiveSessions.Values) s.end = now;
                     ActiveSessions.Clear(); AnyGame = false; ReturnAt = DateTime.UtcNow.AddMinutes(10); MarkSessionsDirty(true);
-                    ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(TimeSpan.FromMinutes(10)); lock (Gate) { if (!AnyGame && ReturnAt != DateTime.MinValue && DateTime.UtcNow >= ReturnAt) { Role = "ame"; ReturnAt = DateTime.MinValue; EventId++; } } });
+
                 }
                 return new DashboardState { online = online, host = Last == null ? "等待主机连接" : Last.host, hostAddress = NixPaths.LocalMode ? "127.0.0.1" : Settings.hostAddress, cpu = !online || Last == null ? -1 : Last.cpu, memoryUsed = !online || Last == null ? 0 : Last.memoryUsed, memoryTotal = !online || Last == null ? 0 : Last.memoryTotal, gpu = !online || Last == null ? -1 : Last.gpu, cpuTemp = !online || Last == null ? -1 : Last.cpuTemp, gpuTemp = !online || Last == null ? -1 : Last.gpuTemp, games = !online ? new string[0] : ActiveSessions.Keys.ToArray(), foliaKey = online && Last != null ? Last.foliaKey : null, foliaConnected = online && Last != null && Last.foliaConnected, foliaPlaying = online && Last != null && Last.foliaPlaying, foliaRunning = online && Last != null && Last.foliaRunning, foliaSong = online && Last != null ? Last.foliaSong : null, foliaArtist = online && Last != null ? Last.foliaArtist : null, foliaCover = online && Last != null && Last.foliaCover, reviewItems = ReviewItems.Values.OrderByDescending(x => x.seen).Take(100).ToArray(), reviewedGameKeys = (Settings.reviewedGameKeys ?? new string[0]).ToArray(), connectionError = LastTcpError, connectionAttemptUtc = LastConnectionAttemptUtc, connectionSuccessUtc = LastConnectionSuccessUtc, connectionRttMs = LastConnectionRttMs, resolvedAddress = LastResolvedAddress, packetAgeMs = LastSeen == DateTime.MinValue ? -1 : (long)(DateTime.UtcNow - LastSeen).TotalMilliseconds, role = Role, roleEvent = EventId, returnInSeconds = ReturnAt == DateTime.MinValue ? 0 : Math.Max(0, (long)(ReturnAt - DateTime.UtcNow).TotalSeconds), sessions = Sessions.Take(1000).Select(s => new GameSession { id = s.id, game = s.game, start = s.start, end = s.end, samples = s.samples }).ToArray(), version = BuildInfo.Version, hostVersion = Last == null ? "—" : Last.version, knownGames = KnownGames.OrderBy(x => x).ToArray(), excludedGames = (Settings.excludedGames ?? new string[0]).ToArray(), autoUpdate = Settings.autoUpdate, hostAutoUpdate = Settings.hostAutoUpdate, idleKangel = Settings.idleKangel };
             }
