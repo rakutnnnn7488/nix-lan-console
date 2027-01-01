@@ -449,7 +449,7 @@ namespace NixLanConsole
 
             if (NixPaths.LocalMode)
             {
-                var screenTab = new TabPage("显示器");
+                var screenTab = new TabPage("显示方式");
                 var layout = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, Padding = new Padding(20), AutoScroll = true, WrapContents = false };
                 var list = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 560 };
                 var ids = new List<string>();
@@ -477,6 +477,11 @@ namespace NixLanConsole
                 layout.Controls.Add(list);
                 layout.Controls.Add(new Label { Text = "选定的显示器断开时，控制台会暂时回到主屏。重新连接后自动恢复。", AutoSize = true, Margin = new Padding(3, 14, 3, 18) });
                 layout.Controls.Add(applyScreen);
+                var remote = MakeButton("切换到副机显示…");
+                remote.Margin = new Padding(3, 30, 3, 3);
+                remote.Click += delegate { NixPaths.SwitchOutput(this); };
+                layout.Controls.Add(remote);
+                layout.Controls.Add(new Label { Text = "副机显示时，本机仅保留托盘监控。可在托盘设置中切回。", AutoSize = true });
                 screenTab.Controls.Add(layout);
                 tabs.TabPages.Add(screenTab);
             }
@@ -563,6 +568,9 @@ namespace NixLanConsole
             var firewall = MakeButton("开放防火墙端口…"); firewall.Click += delegate { OpenFirewall(); };
             generalButtons.Controls.Add(saveGeneral); generalButtons.Controls.Add(firewall);
             generalLayout.Controls.Add(generalButtons);
+            var local = MakeButton("切换到本机显示…");
+            local.Click += delegate { NixPaths.SwitchOutput(this); };
+            generalLayout.Controls.Add(local);
             Status = new Label { Text = "", AutoSize = true, MaximumSize = new Size(700, 0), ForeColor = Ink, Font = this.Font };
             generalLayout.Controls.Add(Status);
             general.Controls.Add(generalLayout);

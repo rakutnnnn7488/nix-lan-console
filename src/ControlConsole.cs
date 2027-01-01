@@ -30,7 +30,7 @@ namespace NixLanConsole
                 Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e) { StartupDiagnostics.Write("UI crash: " + e.Exception); Environment.Exit(1); };
                 AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e) { StartupDiagnostics.Write("Unhandled crash: " + e.ExceptionObject); };
                 StartupDiagnostics.Write("launch version=" + BuildInfo.Version + " role=" + (args.Length == 0 ? "picker" : args[0]) + " pid=" + Process.GetCurrentProcess().Id);
-                if (NixPaths.LocalMode) args = new[] { "--display" };
+                if (NixPaths.LocalMode) args = new[] { "--display" }; else if (NixPaths.OutputMode == "remote") args = new[] { "--sensor" };
                 if (args.Length > 0 && args[0] == "--sensor")
                 {
                     bool created;
@@ -62,7 +62,53 @@ namespace NixLanConsole
 
     internal static class NixPaths
     {
-        internal static readonly bool LocalMode = Environment.GetCommandLineArgs().Skip(1).Contains("--local") || File.Exists(Path.Combine(BuildInfo.InstallDir, "local.mode"));
+        private static readonly string[] Args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        private static readonly bool Portable = File.Exists(Path.Combine(BuildInfo.InstallDir, "local.mode"));
+        private static string ModeFile
+        {
+            get
+            {
+                using (var hash = SHA256.Create())
+                    return Path.Combine(DataDir, "output-" + BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(BuildInfo.InstallDir.ToUpperInvariant())), 0, 8) + ".txt");
+            }
+        }
+        private static string ReadMode()
+        {
+            try { return File.ReadAllText(ModeFile).Trim(); } catch { return ""; }
+        }
+        internal static readonly string OutputMode = ResolveOutput(Args.FirstOrDefault(), Portable, ReadMode());
+        internal static readonly bool LocalMode = OutputMode == "local";
+        internal static string ResolveOutput(string arg, bool portable, string saved)
+        {
+            if (arg == "--display" && !portable) return "";
+            if (arg != null && arg != "--display" && arg != "--local" && arg != "--sensor") return "";
+            if (saved == "local" || saved == "remote") return saved;
+            return portable || arg == "--local" ? "local" : "";
+        }
+        internal static void SwitchOutput(IWin32Window owner)
+        {
+            string prompt = LocalMode
+                ? "切换到副机显示？主机将开放局域网 TCP 46702，关闭本机界面并保留托盘监控。请在可信网络中使用，副机需运行显示端。"
+                : "切换到本机显示？主机将停止向副机提供数据，并恢复上次的本地显示设置。";
+            if (MessageBox.Show(owner, prompt + "\n控制台将重启，未保存的设置会丢失。", "切换显示方式", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            try
+            {
+                Mutex other;
+                if (Mutex.TryOpenExisting(LocalMode ? @"Local\NixLanConsole.Host" : @"Local\NixLanConsole.Display", out other))
+                {
+                    other.Dispose();
+                    throw new InvalidOperationException("目标模式已有程序运行，请先退出其他版本。");
+                }
+                if (LocalMode) DisplayServer.FlushSessions();
+                Directory.CreateDirectory(DataDir);
+                string previous = ReadMode();
+                File.WriteAllText(ModeFile, LocalMode ? "remote" : "local");
+                try { DisplayServer.RestartThroughLauncher(LocalMode ? "--sensor" : "--local"); }
+                catch { File.WriteAllText(ModeFile, previous); throw; }
+                Environment.Exit(0);
+            }
+            catch (Exception ex) { MessageBox.Show(owner, ex.Message, "无法切换显示方式"); }
+        }
         internal static int Port { get { return LocalMode ? 46703 : 46702; } }
         internal static string DataDir
         {
@@ -87,6 +133,8 @@ namespace NixLanConsole
             try
             {
                 Directory.CreateDirectory(DataDir);
+                string requested = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault();
+                if (requested == "--local" || requested == "--sensor" || requested == "--display") role = requested;
                 File.WriteAllText(Path.Combine(DataDir, "startup-ready.txt"), Process.GetCurrentProcess().Id + "|" + BuildInfo.Version + "|" + role, Encoding.UTF8);
                 // A running new version proves the last update succeeded; clear the 24h retry gate.
                 string failed = Path.Combine(DataDir, "failed-update.txt");
@@ -839,7 +887,7 @@ namespace NixLanConsole
 
     internal static class BuildInfo
     {
-        public const string Version = "1.9.2.0";
+        public const string Version = "1.9.3.0";
         // The app lives in <install>\versions\<version>\ControlConsole.exe.
         // Assets, update-source.txt and the launcher are shared at <install>.
         internal static string InstallDir
@@ -1325,7 +1373,7 @@ namespace NixLanConsole
             }
         }
 
-        private static void RestartThroughLauncher(string role)
+        internal static void RestartThroughLauncher(string role)
         {
             string launcher = BuildInfo.LauncherPath;
             if (!File.Exists(launcher) || String.Equals(Path.GetFullPath(launcher), Path.GetFullPath(Application.ExecutablePath), StringComparison.OrdinalIgnoreCase))
